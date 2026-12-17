@@ -63,7 +63,7 @@ arg() { echo "--${1//_/$SEP}"; }
 run create stellar contract invoke --id "$CONTRACT_ID" --source-account freelancer --network "$NET" -- \
   create_invoice --freelancer "$FREELANCER" --token "$XLM" --amount 1000000000 \
   --description "Demo: logo design, 3 concepts" "$(arg expires_at)" 0 \
-  "$(arg savings_to)" "$SAVINGS" "$(arg savings_bps)" 2000
+  "$(arg savings_to)" "\"$SAVINGS\"" "$(arg savings_bps)" 2000
 INVOICE_ID=$(tail -1 "$LOG/create.out" | tr -d '"')
 CREATE_TX=$(last_hash create)
 echo "Invoice: $INVOICE_ID"
