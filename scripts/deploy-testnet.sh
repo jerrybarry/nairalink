@@ -8,6 +8,12 @@ set -euo pipefail
 NET=testnet
 USDC_ASSET="USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"
 
+if [ -n "${CI:-}" ]; then
+  mkdir -p ~/.config/stellar
+  printf '[settings]\ndotenv_parent_resolution = false\n' >> ~/.config/stellar/config.toml
+fi
+LOG=$(mktemp -d)
+
 stellar contract build
 WASM=$(ls target/wasm32v1-none/release/nairalink.wasm)
 
@@ -20,10 +26,23 @@ FREELANCER=$(stellar keys address freelancer)
 CLIENT=$(stellar keys address client)
 SAVINGS=$(stellar keys address savings)
 
-last_hash() { grep -oE '[0-9a-f]{64}' "$1" | tail -1 || true; }
+last_hash() { grep -oE '[0-9a-f]{64}' "$LOG/$1.log" | tail -1 || true; }
 
-CONTRACT_ID=$(stellar contract deploy --wasm "$WASM" --source-account deployer --network "$NET" 2>deploy.log | tail -1)
-DEPLOY_TX=$(last_hash deploy.log)
+# Runs a command, keeping stdout in <name>.out and stderr in <name>.log.
+# On failure, prints both so CI shows the real error, then exits.
+run() {
+  local name=$1; shift
+  if ! "$@" >"$LOG/$name.out" 2>"$LOG/$name.log"; then
+    echo "::error::step '$name' failed"
+    grep -v dotenv_parent_resolution "$LOG/$name.log" | grep -v '^\s*$' | grep -v '^+' || true
+    cat "$LOG/$name.out"
+    exit 1
+  fi
+}
+
+run deploy stellar contract deploy --wasm "$WASM" --source-account deployer --network "$NET"
+CONTRACT_ID=$(tail -1 "$LOG/deploy.out")
+DEPLOY_TX=$(last_hash deploy)
 echo "Contract: $CONTRACT_ID"
 
 XLM=$(stellar contract id asset --asset native --network "$NET")
@@ -32,19 +51,29 @@ USDC=$(stellar contract id asset --asset "$USDC_ASSET" --network "$NET")
 stellar contract asset deploy --asset native --source-account deployer --network "$NET" >/dev/null 2>&1 || true
 stellar contract asset deploy --asset "$USDC_ASSET" --source-account deployer --network "$NET" >/dev/null 2>&1 || true
 
+# The CLI names multi-word arguments either --expires_at or --expires-at
+# depending on its version; read the generated help to pick the right style.
+HELP=$(stellar contract invoke --id "$CONTRACT_ID" --source-account deployer --network "$NET" -- \
+  create_invoice --help 2>&1 || true)
+echo "$HELP" | grep -E '^\s+--' || true
+if grep -q -- '--expires-at' <<<"$HELP"; then SEP='-'; else SEP='_'; fi
+arg() { echo "--${1//_/$SEP}"; }
+
 # Demo: freelancer invoices 100 XLM, 20% to savings; client pays.
-INVOICE_ID=$(stellar contract invoke --id "$CONTRACT_ID" --source-account freelancer --network "$NET" -- \
+run create stellar contract invoke --id "$CONTRACT_ID" --source-account freelancer --network "$NET" -- \
   create_invoice --freelancer "$FREELANCER" --token "$XLM" --amount 1000000000 \
-  --description "Demo: logo design, 3 concepts" --expires_at 0 \
-  --savings_to "$SAVINGS" --savings_bps 2000 2>create.log | tail -1 | tr -d '"')
-CREATE_TX=$(last_hash create.log)
+  --description "Demo: logo design, 3 concepts" "$(arg expires_at)" 0 \
+  "$(arg savings_to)" "$SAVINGS" "$(arg savings_bps)" 2000
+INVOICE_ID=$(tail -1 "$LOG/create.out" | tr -d '"')
+CREATE_TX=$(last_hash create)
 echo "Invoice: $INVOICE_ID"
 
-stellar contract invoke --id "$CONTRACT_ID" --source-account client --network "$NET" -- \
-  pay --id "$INVOICE_ID" --payer "$CLIENT" 2>pay.log >pay.out
-PAY_TX=$(last_hash pay.log)
+run pay stellar contract invoke --id "$CONTRACT_ID" --source-account client --network "$NET" -- \
+  pay --id "$INVOICE_ID" --payer "$CLIENT"
+PAY_TX=$(last_hash pay)
+echo "Paid: $PAY_TX"
 STATUS=$(stellar contract invoke --id "$CONTRACT_ID" --source-account deployer --network "$NET" --send=no -- \
-  get_invoice --id "$INVOICE_ID" 2>/dev/null | tail -1)
+  get_invoice --id "$INVOICE_ID" 2>/dev/null | tail -1 || true)
 
 jq -n --arg c "$CONTRACT_ID" --arg r "$DEPLOYER" --arg x "$XLM" --arg u "$USDC" \
   --arg dt "$DEPLOY_TX" --arg ct "$CREATE_TX" --arg pt "$PAY_TX" --arg id "$INVOICE_ID" \
