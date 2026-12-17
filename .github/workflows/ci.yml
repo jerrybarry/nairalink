@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Deploy a fresh contract to testnet"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  contract:
+    name: Contract tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+
+  deploy:
+    name: Deploy to testnet
+    needs: contract
+    if: >
+      github.event_name == 'workflow_dispatch' && inputs.deploy ||
+      github.event_name == 'push' && contains(github.event.head_commit.message, '[deploy]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Stellar CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo stellar/stellar-cli \
+            --pattern 'stellar-cli-*-x86_64-unknown-linux-gnu.tar.gz' --dir /tmp/stellar
+          tar -xzf /tmp/stellar/*.tar.gz -C /tmp/stellar
+          sudo install /tmp/stellar/stellar /usr/local/bin/stellar
+          stellar --version
+      - name: Build, deploy and run demo
+        run: ./scripts/deploy-testnet.sh
+      - name: Record deployment
+        run: |
+          git config user.name "Jerry Barry"
+          git config user.email "50819442+jerrybarry@users.noreply.github.com"
+          git add app/lib/deployment.json DEPLOYMENTS.md
+          git commit -m "Record testnet deployment [skip ci]" || echo "nothing to commit"
+          git push
+
+  site:
+    name: Build site
+    needs: [contract, deploy]
+    if: always() && needs.contract.result == 'success' && needs.deploy.result != 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build
+        working-directory: app
+        env:
+          NEXT_PUBLIC_BASE_PATH: /${{ github.event.repository.name }}
+          NEXT_TELEMETRY_DISABLED: 1
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+          touch out/.nojekyll
+      - uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: app/out
+
+  pages:
+    name: Publish to GitHub Pages
+    needs: site
+    if: always() && needs.site.result == 'success' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

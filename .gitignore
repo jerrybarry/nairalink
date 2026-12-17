@@ -1,0 +1,10 @@
+target/
+test_snapshots/
+node_modules/
+.next/
+out/
+*.log
+pay.out
+.stellar/
+next-env.d.ts
+*.tsbuildinfo

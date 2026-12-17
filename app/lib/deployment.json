@@ -1,0 +1,10 @@
+{
+  "network": "testnet",
+  "contractId": "",
+  "readAccount": "",
+  "tokens": {
+    "XLM": "",
+    "USDC": ""
+  },
+  "demo": {}
+}
